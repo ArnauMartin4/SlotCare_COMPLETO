@@ -15,8 +15,29 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'SlotCare App',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(primarySwatch: Colors.blue, useMaterial3: true),
-      //Llamamos al Wrapper que decide si mostramos Login o Home
+      // --- EL NUEVO TRAJE PROFESIONAL DE LA APP ---
+      theme: ThemeData(
+        useMaterial3: true,
+        // Azul marino profesional
+        primaryColor: const Color(0xFF1E3A8A),
+        // Fondo gris muy clarito (limpio y no cansa la vista)
+        scaffoldBackgroundColor: const Color(0xFFF8FAFC),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF1E3A8A),
+          secondary: const Color(0xFF0D9488), // Verde agua para destacar
+        ),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF1E3A8A),
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: true,
+        ),
+        bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+          backgroundColor: Colors.white,
+          selectedItemColor: Color(0xFF1E3A8A),
+          unselectedItemColor: Colors.grey,
+        ),
+      ),
       home: const AuthWrapper(),
     );
   }

@@ -47,4 +47,17 @@ class TimeService extends ChangeNotifier {
 
     return "$minutosTexto:$segundosTexto";
   }
+  int obtenerSegundosActuales() {
+    return segundosJugados;
+  }
+  void resetTimer() {
+    _timer?.cancel(); // Apaga el motor
+    _timer = null;    // Importante para que el 'if' de empezar funcione la próxima vez
+    segundosJugados = 0;
+    notifyListeners();
+  }
+  void detenerYResetear() {
+   
+    print("Reloj detenido y reseteado.");
+  }
 }

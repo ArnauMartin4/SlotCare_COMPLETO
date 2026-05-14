@@ -23,7 +23,9 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(isLogin ? 'Inici de Sessió' : 'Registre')),
+      appBar: AppBar(
+        title: Text(isLogin ? 'Inici de Sessió' : 'Registre de Pacient'),
+      ),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(32.0),
@@ -144,6 +146,12 @@ class _LoginViewState extends State<LoginView> {
               ? const CircularProgressIndicator()
               : ElevatedButton(
                   onPressed: _submit,
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 40,
+                      vertical: 15,
+                    ),
+                  ),
                   child: const Text('INICIAR SESSIÓ'),
                 ),
         ],
@@ -152,7 +160,7 @@ class _LoginViewState extends State<LoginView> {
   }
 }
 
-// VISTA DE REGISTRO
+// VISTA DE REGISTRO AMPLIADA
 
 class RegisterView extends StatefulWidget {
   final VoidCallback onRegisterComplete;
@@ -166,18 +174,40 @@ class _RegisterViewState extends State<RegisterView> {
   final _formKey = GlobalKey<FormState>();
   final _authService = AuthService();
 
-  //Controllers
+  //Controllers antics
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
   final _lastCtrl = TextEditingController();
   final _mailCtrl = TextEditingController();
 
+  // Controllers nous
+  final _edatCtrl = TextEditingController();
+  String? _jocPreferitSeleccionat;
+  String? _frequenciaSeleccionada;
+
   bool _isLoading = false;
   String _message = '';
+  bool _isSuccess = false;
 
   final String passwordRegex =
       r'^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[\$;\.\-_*]).{8,}$';
+
+  // Llistes per als Dropdowns
+  final List<String> opcionsJocs = [
+    'Slot Machine (Escurabutxaques)',
+    'Blackjack / Cartes',
+    'Apostes Esportives',
+    'Ruleta',
+    'Altres',
+  ];
+
+  final List<String> opcionsFrequencia = [
+    'Diàriament',
+    'Diversos cops a la setmana',
+    'Ocasionalment (Caps de setmana)',
+    'Gairebé mai',
+  ];
 
   void _submit() async {
     if (_formKey.currentState!.validate()) {
@@ -186,21 +216,26 @@ class _RegisterViewState extends State<RegisterView> {
         _message = '';
       });
 
+      // Enviem totes les dades al nou mètode register del AuthService
       final result = await _authService.register(
         username: _userCtrl.text,
         password: _passCtrl.text,
         firstName: _nameCtrl.text,
         lastName: _lastCtrl.text,
         email: _mailCtrl.text,
+        edat: _edatCtrl.text,
+        jocPreferit: _jocPreferitSeleccionat ?? 'No especificat',
+        frequenciaJoc: _frequenciaSeleccionada ?? 'No especificat',
       );
 
       setState(() {
         _isLoading = false;
         _message = result['message'];
+        _isSuccess = result['success'] == true;
       });
 
       if (result['success']) {
-        await Future.delayed(const Duration(seconds: 2));
+        await Future.delayed(const Duration(seconds: 5));
         widget.onRegisterComplete();
       }
     }
@@ -211,60 +246,178 @@ class _RegisterViewState extends State<RegisterView> {
     return Form(
       key: _formKey,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const Text(
+            "Dades Personals",
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+              color: Colors.grey,
+            ),
+          ),
+          const SizedBox(height: 10),
           TextFormField(
             controller: _userCtrl,
-            decoration: const InputDecoration(labelText: 'Usuari'),
+            decoration: const InputDecoration(
+              labelText: 'Usuari',
+              border: OutlineInputBorder(),
+            ),
             validator: (v) => v!.isEmpty ? 'Obligatori' : null,
           ),
           const SizedBox(height: 10),
-          TextFormField(
-            controller: _nameCtrl,
-            decoration: const InputDecoration(labelText: 'Nom'),
-            validator: (v) => v!.isEmpty ? 'Obligatori' : null,
+          Row(
+            children: [
+              Expanded(
+                child: TextFormField(
+                  controller: _nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nom',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) => v!.isEmpty ? 'Obligatori' : null,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextFormField(
+                  controller: _lastCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Cognoms',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) => v!.isEmpty ? 'Obligatori' : null,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 10),
-          TextFormField(
-            controller: _lastCtrl,
-            decoration: const InputDecoration(labelText: 'Cognoms'),
-            validator: (v) => v!.isEmpty ? 'Obligatori' : null,
-          ),
-          const SizedBox(height: 10),
-          TextFormField(
-            controller: _mailCtrl,
-            decoration: const InputDecoration(labelText: 'Email'),
-            validator: (v) => !v!.contains('@') ? 'Email malament' : null,
+          Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: TextFormField(
+                  controller: _mailCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Email',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) => !v!.contains('@') ? 'Email malament' : null,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 1,
+                child: TextFormField(
+                  controller: _edatCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Edat',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) {
+                    if (v == null || v.isEmpty) return 'Falta edat';
+                    if (int.tryParse(v) == null) return 'Nombres';
+                    return null;
+                  },
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 10),
           TextFormField(
             controller: _passCtrl,
             obscureText: true,
-            decoration: const InputDecoration(labelText: 'Contrasenya'),
+            decoration: const InputDecoration(
+              labelText: 'Contrasenya',
+              border: OutlineInputBorder(),
+            ),
             validator: (v) {
               if (v!.isEmpty) return 'Obligatoria';
-              if (!RegExp(passwordRegex).hasMatch(v))
+              if (!RegExp(passwordRegex).hasMatch(v)) {
                 return "Falten majúscules, números o símbols";
+              }
               return null;
             },
           ),
+
+          const SizedBox(height: 25),
+          const Text(
+            "Hàbits de Joc",
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+              color: Colors.grey,
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // Nou camp: Joc Preferit
+          DropdownButtonFormField<String>(
+            decoration: const InputDecoration(
+              labelText: 'Quin és el teu joc més freqüent?',
+              border: OutlineInputBorder(),
+            ),
+            value: _jocPreferitSeleccionat,
+            items: opcionsJocs.map((String value) {
+              return DropdownMenuItem<String>(
+                value: value,
+                child: Text(value, style: const TextStyle(fontSize: 14)),
+              );
+            }).toList(),
+            onChanged: (newValue) {
+              setState(() {
+                _jocPreferitSeleccionat = newValue;
+              });
+            },
+            validator: (value) =>
+                value == null ? 'Si us plau, tria una opció' : null,
+          ),
+          const SizedBox(height: 15),
+
+          // Nou camp: Freqüència
+          DropdownButtonFormField<String>(
+            decoration: const InputDecoration(
+              labelText: 'Amb quina freqüència jugues?',
+              border: OutlineInputBorder(),
+            ),
+            value: _frequenciaSeleccionada,
+            items: opcionsFrequencia.map((String value) {
+              return DropdownMenuItem<String>(
+                value: value,
+                child: Text(value, style: const TextStyle(fontSize: 14)),
+              );
+            }).toList(),
+            onChanged: (newValue) {
+              setState(() {
+                _frequenciaSeleccionada = newValue;
+              });
+            },
+            validator: (value) =>
+                value == null ? 'Si us plau, tria una opció' : null,
+          ),
+
           if (_message.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(top: 10),
+              padding: const EdgeInsets.only(top: 15),
               child: Text(
                 _message,
+                textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: _message.contains('correcte')
-                      ? Colors.green
-                      : Colors.red,
+                  fontWeight: FontWeight.bold,
+                  color: _isSuccess ? Colors.green : Colors.red,
                 ),
               ),
             ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 25),
           _isLoading
-              ? const CircularProgressIndicator()
+              ? const Center(child: CircularProgressIndicator())
               : ElevatedButton(
                   onPressed: _submit,
-                  child: const Text('REGISTRAR'),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                  ),
+                  child: const Text('COMPLETAR REGISTRE'),
                 ),
         ],
       ),

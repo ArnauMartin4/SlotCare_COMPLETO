@@ -1,21 +1,30 @@
-from rest_framework import viewsets, status
+from rest_framework import viewsets, status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.decorators import action
-from rest_framework import permissions
+from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.authtoken.models import Token
 from django.contrib.auth import authenticate
 from django.db import transaction
-from .models import CustomUser, RegistreSessio
-from .serializers import CustomUserSerializer, UserCreationSerializer
+from django.db.models import Q
+
+from .models import CustomUser, Missatge, RegistreSessio, SesionJuego, Noticia
+from .serializers import (
+    CustomUserSerializer, 
+    MissatgeSerializer, 
+    UserCreationSerializer, 
+    UserSerializer, 
+    SesionJuegoSerializer, 
+    NoticiaSerializer
+)
 from .permissions import CanManageUsers
-from rest_framework_simplejwt.tokens import RefreshToken 
 
 MAX_INTENTS = 3
 
 # --- AUTENTICACIÓ I REGISTRE ---
 
 class RegisterClientView(APIView):
-    """Permet el registre d'un nou Client (Usuari Final - Requisit 3)."""
+    """Permet el registre d'un nou Client i li assigna un terapeuta automàticament."""
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
@@ -23,16 +32,35 @@ class RegisterClientView(APIView):
         
         try:
             if serializer.is_valid(raise_exception=True):
-                # Aquesta línia hauria de forçar el rol a Client
-                serializer.validated_data['rol'] = 'Client' 
-                user = serializer.save()
-                return Response({"message": "Compte de client creat correctament.", "username": user.username}, status=status.HTTP_201_CREATED)
+                # 1. Busquem terapeutes disponibles a la base de dades
+                terapeutes = CustomUser.objects.filter(rol='Terapeuta')
+                
+                # 2. Triem un terapeuta a l'atzar per repartir la càrrega
+                terapeuta_escollit = terapeutes.order_by('?').first() 
+                
+                # 3. Guardem l'usuari forçant el rol a Client i assignant el terapeuta (CORREGIT: doble 's')
+                user = serializer.save(
+                    rol='Client',
+                    terapeuta_assignat=terapeuta_escollit
+                )
+                
+                missatge_final = "Compte de client creat correctament."
+                if terapeuta_escollit:
+                    missatge_final += f" S'ha assignat automàticament al terapeuta: {terapeuta_escollit.username}."
+                else:
+                    missatge_final += " Atenció: No hi ha cap terapeuta disponible al sistema."
+
+                return Response({
+                    "message": missatge_final, 
+                    "username": user.username
+                }, status=status.HTTP_201_CREATED)
             
         except Exception as e:
-             # Retorn de seguretat en cas d'excepció no capturada
-             return Response({"error": "Error intern del servidor al registrar." , "details": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+             return Response({
+                 "error": "Error intern del servidor al registrar.", 
+                 "details": str(e)
+             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
              
-        # Si la validació falla, DRF retorna el 400 amb JSON
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -54,38 +82,32 @@ class LoginView(APIView):
             )
             return Response({"error": "Nom d'usuari o contrasenya invàlids."}, status=status.HTTP_401_UNAUTHORIZED)
             
-        # 1. Comprovar bloqueig (Requisit 5)
         if user.esta_bloquejat:
             RegistreSessio.objects.create(
                 username=username, sistema=sistema, inici_correcte=False, raó_fallida="Compte bloquejat per intents fallits"
             )
-            # Missatge de bloqueig requerit (Requisit 2.2)
             return Response({"error": f"{MAX_INTENTS} intents d'inici de sessió incorrectes. El compte està bloquejat."}, status=status.HTTP_403_FORBIDDEN)
             
-        # 2. Autenticació
         authenticated_user = authenticate(username=username, password=password)
         
         if authenticated_user is not None:
-            # Login CORRECTE (Requisit 4)
             user.comptador_intents_fallits = 0
             user.save()
             
-            refresh = RefreshToken.for_user(user)
-
+            token, created = Token.objects.get_or_create(user=user)
             RegistreSessio.objects.create(
                 username=username, sistema=sistema, inici_correcte=True
             )
             return Response({
                 "message": "Inici de sessió correcte.", 
                 "rol": user.rol,
-                "access_token": str(refresh.access_token)
+                'user_id': user.id,
+                "token": token.key 
             }, status=status.HTTP_200_OK)
         else:
-            # Login FALLIT (Requisit 2, 4, 5)
             user.comptador_intents_fallits += 1
             raó = "Contrasenya incorrecta"
             
-            # 3. Bloqueig per intents fallits
             if user.comptador_intents_fallits >= MAX_INTENTS:
                 user.esta_bloquejat = True
                 raó += f". Compte bloquejat (>{MAX_INTENTS} intents)."
@@ -117,52 +139,140 @@ class UserManagementViewSet(viewsets.ModelViewSet):
         return CustomUserSerializer
 
     def get_queryset(self):
-        # Filtre per al Client, Admin i Superadmin (Requisit 3)
         user = self.request.user
         if user.rol == 'Client':
-            return self.queryset.filter(pk=user.pk) # Només es veu a si mateix
+            return self.queryset.filter(pk=user.pk)
         
         if user.rol == 'Admin':
-            return self.queryset.filter(rol='Client') # Només veu Clients
+            return self.queryset.filter(rol='Client')
             
-        return self.queryset # Superadmin veu tots
+        return self.queryset
 
     def perform_create(self, serializer):
-        # Lògica RBAC per crear usuaris (Admin només pot fer Clients)
         rol_assignat = self.request.data.get('rol', 'Client')
         
         if self.request.user.rol == 'Admin' and rol_assignat != 'Client':
-            # Això hauria de llençar un error 403 (Forbidden)
-            # IMPORTANT: En perform_create hem de retornar una Response directa si el permís falla
-            return Response({"error": "L'Administrador només pot donar d'alta Clients."}, 
-                           status=status.HTTP_403_FORBIDDEN)
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("L'Administrador només pot donar d'alta Clients.")
         
-        # Si els permisos passen, creem l'usuari amb la contrasenya xifrada
+        terapeuta_escollit = None
+        if rol_assignat == 'Client':
+            terapeuta_escollit = CustomUser.objects.filter(rol='Terapeuta').order_by('?').first()
+
         user = CustomUser.objects.create_user(
             username=serializer.validated_data['username'],
             email=serializer.validated_data['email'],
             password=serializer.validated_data['password'],
             first_name=serializer.validated_data['first_name'],
             last_name=serializer.validated_data['last_name'],
-            rol=rol_assignat
+            rol=rol_assignat,
+            edat=serializer.validated_data.get('edat'),
+            joc_preferit=serializer.validated_data.get('joc_preferit'),
+            frequencia_joc=serializer.validated_data.get('frequencia_joc'),
+            terapeuta_assignat=terapeuta_escollit # CORREGIT: doble 's'
         )
-
 
     @action(detail=True, methods=['post'], permission_classes=[CanManageUsers])
     def desbloquejar(self, request, pk=None):
-        """Endpoint per desbloquejar un compte (Requisit 5)."""
         try:
             user_a_desbloquejar = CustomUser.objects.get(pk=pk)
         except CustomUser.DoesNotExist:
             return Response({"error": "Usuari no trobat."}, status=status.HTTP_404_NOT_FOUND)
             
-        # Comprovació de permisos (Admin només pot desbloquejar Clients)
         if request.user.rol == 'Admin' and user_a_desbloquejar.rol != 'Client':
             return Response({"error": "L'Administrador només pot desbloquejar Clients."}, status=status.HTTP_403_FORBIDDEN)
             
         if user_a_desbloquejar.esta_bloquejat:
             user_a_desbloquejar.desbloquejar_compte() 
-            return Response({"message": f"Compte de '{user_a_desbloquejar.username}' desbloquejat i intents resetejats."}, 
-                            status=status.HTTP_200_OK) # <--- Hem completat el tancament aquí
+            return Response({"message": f"Compte de '{user_a_desbloquejar.username}' desbloquejat."}, 
+                            status=status.HTTP_200_OK)
         
         return Response({"message": "El compte ja estava desbloquejat."}, status=status.HTTP_200_OK)
+    
+
+# Gestió de sessions de joc
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def guardar_sesion_juego(request):
+    if request.method == 'GET':
+        sesiones = SesionJuego.objects.filter(usuario=request.user).order_by('-id')
+        serializer = SesionJuegoSerializer(sesiones, many=True)
+        return Response(serializer.data)
+    
+    serializer = SesionJuegoSerializer(data=request.data, context={'request': request})
+    if serializer.is_valid():
+        serializer.save()
+        return Response({'status': 'Sesión guardada correctamente'}, status=201)
+    return Response(serializer.errors, status=400)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def llista_noticies(request):
+    noticies = Noticia.objects.all().order_by('-data_publicacio')
+    serializer = NoticiaSerializer(noticies, many=True)
+    return Response(serializer.data)
+
+class MissatgeViewSet(viewsets.ModelViewSet):
+    serializer_class = MissatgeSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        return Missatge.objects.filter(Q(emisor=user) | Q(receptor=user))
+
+    def perform_create(self, serializer):
+        serializer.save(emisor=self.request.user)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def llista_terapeutes(request):
+    terapeutes = CustomUser.objects.filter(rol='Terapeuta')
+    serializer = UserSerializer(terapeutes, many=True)
+    return Response(serializer.data)
+
+
+# =========================================================
+# NOUS ENDPOINTS PER A LA GESTIÓ DEL TERAPEUTA I ELS LÍMITS
+# =========================================================
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def meus_pacients(request):
+    """Retorna la llista de pacients assignats al terapeuta actual."""
+    if request.user.rol != 'Terapeuta':
+        return Response({"error": "Accés denegat. Només per a terapeutes."}, status=status.HTTP_403_FORBIDDEN)
+    
+    # Busquem tots els usuaris que tenen a aquest terapeuta assignat (CORREGIT: doble 's')
+    pacients = CustomUser.objects.filter(terapeuta_assignat=request.user)
+    serializer = UserSerializer(pacients, many=True)
+    return Response(serializer.data)
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def actualitzar_limit_pacient(request, pacient_id):
+    """Permet al terapeuta actualitzar el límit de temps d'un pacient seu."""
+    if request.user.rol != 'Terapeuta':
+        return Response({"error": "Accés denegat."}, status=status.HTTP_403_FORBIDDEN)
+        
+    try:
+        # Assegurem que el pacient existeix i pertany a aquest terapeuta (CORREGIT: doble 's')
+        pacient = CustomUser.objects.get(id=pacient_id, terapeuta_assignat=request.user)
+        nou_limit = request.data.get('limit_temps_diari')
+        
+        if nou_limit is not None:
+            pacient.limit_temps_diari = int(nou_limit)
+            pacient.save()
+            return Response({"message": "Límit actualitzat correctament.", "nou_limit": pacient.limit_temps_diari})
+        else:
+            return Response({"error": "No s'ha proporcionat el nou límit."}, status=status.HTTP_400_BAD_REQUEST)
+            
+    except CustomUser.DoesNotExist:
+        return Response({"error": "Pacient no trobat o no està assignat a tu."}, status=status.HTTP_404_NOT_FOUND)
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def obtenir_el_meu_limit(request):
+    """Permet al pacient saber quin és el seu límit actual dictat pel terapeuta."""
+    return Response({"limit_temps_diari": request.user.limit_temps_diari})
